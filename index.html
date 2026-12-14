@@ -189,6 +189,10 @@ function drawHand(P) {
 
 // ---- main loop (demo.py) ----
 let landmarker, video, synth, lastTs = 0, lastSeen = 0;
+let smoothP = null, smoothHand = null, swap = false;
+const frameTimes = [];
+const SMOOTH = 0.5;     // 0..1: lower = steadier but laggier hand
+const TILT_HYST = 5;    // degrees
 const history = [];
 
 function frame() {
@@ -206,7 +210,13 @@ function frame() {
   if (result.landmarks && result.landmarks.length) {
     const lm = result.landmarks[0];
     const hand = (result.handedness || result.handednesses)[0][0].categoryName;
-    const P = lm.map((p) => [p.x * w, p.y * h, p.z * w]);
+    const raw = lm.map((p) => [p.x * w, p.y * h, p.z * w]);
+    // A noisy webcam makes the 21 points jitter frame to frame. Average them over
+    // recent frames (exponential smoothing); start fresh after the hand was lost.
+    if (!smoothP || (now - lastSeen) / 1000 > HOLD_SECONDS || hand !== smoothHand) smoothP = raw;
+    else smoothP = smoothP.map((q, i) => q.map((v, k) => v + SMOOTH * (raw[i][k] - v)));
+    smoothHand = hand;
+    const P = smoothP;
     lastSeen = now;
     drawHand(P);
     const [Q, tilt] = normalize(P, hand);
@@ -216,7 +226,8 @@ function frame() {
     for (const i of history) { counts[i] = (counts[i] || 0) + 1; }
     for (const i of history) { if (counts[i] > counts[vote]) vote = i; }
     const gesture = model.gestures[vote];
-    const swap = Math.abs(tilt) > TILT_DEG;
+    // hysteresis: swap on past 25 deg, back off only under 20 deg, so jitter near the line can't flip it
+    swap = swap ? Math.abs(tilt) > TILT_DEG - TILT_HYST : Math.abs(tilt) > TILT_DEG;
     const height = 1 - P[0][1] / h;
     const volume = Math.min(Math.max(MIN_VOLUME + (1 - MIN_VOLUME) * (height - 0.2) / 0.6, MIN_VOLUME), 1);
     const [notes, chord] = chordFor(gesture, swap);
@@ -227,12 +238,15 @@ function frame() {
              `volume: ${volume.toFixed(2)}   nearest-centroid distance: ${dmin.toFixed(2)}`];
   } else if ((now - lastSeen) / 1000 > HOLD_SECONDS) {
     history.length = 0;
+    swap = false;
     if (synth) synth.set(null, 0);
     lines = ["no hand"];
   } else {
     lines = ["(hand lost - holding chord)"];
     chordName = $("chord").textContent;
   }
+  frameTimes.push(now); while (frameTimes.length && now - frameTimes[0] > 1000) frameTimes.shift();
+  lines.push(`camera: ${frameTimes.length} frames/s${frameTimes.length < 15 ? "  (low - more light helps)" : ""}`);
   $("status").textContent = lines.join("\n");
   $("chord").textContent = chordName;
   video.requestVideoFrameCallback ? video.requestVideoFrameCallback(frame) : requestAnimationFrame(frame);
@@ -251,6 +265,8 @@ async function start() {
     const fileset = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
     landmarker = await HandLandmarker.createFromOptions(fileset, {
       baseOptions: { modelAssetPath: MODEL_URL }, runningMode: "VIDEO", numHands: 1,
+      // stricter than the 0.5 defaults so camera noise isn't taken for a hand
+      minHandDetectionConfidence: 0.6, minHandPresenceConfidence: 0.6, minTrackingConfidence: 0.5,
     });
     $("overlayText").textContent = "Waiting for camera permission…";
     const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 }, audio: false });
