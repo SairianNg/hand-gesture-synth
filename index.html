@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hand Gesture Chords</title>
+<style>
+  :root { --bg: #111418; --panel: #1b2027; --text: #e8ecf1; --muted: #9aa5b1; --accent: #ffd54a; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 960px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 1.6rem; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 20px; }
+  .stage { position: relative; background: #000; border-radius: 10px; overflow: hidden; aspect-ratio: 4 / 3; }
+  canvas { width: 100%; height: 100%; display: block; }
+  .chord { position: absolute; top: 12px; right: 16px; font-size: 3.5rem; font-weight: 700; color: var(--accent); text-shadow: 0 2px 8px #000; }
+  .overlay { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; background: rgba(0,0,0,.65); text-align: center; padding: 16px; }
+  button { font: inherit; font-weight: 600; padding: 10px 22px; border-radius: 8px; border: 0; background: var(--accent); color: #111; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  .controls { display: flex; gap: 16px; align-items: center; margin: 12px 0 0; flex-wrap: wrap; color: var(--muted); }
+  .status { font-family: ui-monospace, Consolas, monospace; font-size: .9rem; background: var(--panel); border-radius: 8px; padding: 10px 12px; margin-top: 12px; white-space: pre-wrap; min-height: 4.8em; }
+  table { border-collapse: collapse; margin: 8px 0 16px; }
+  td, th { padding: 4px 14px 4px 0; text-align: left; }
+  th { color: var(--muted); font-weight: 500; }
+  h2 { font-size: 1.15rem; margin: 28px 0 8px; }
+  ol li { margin-bottom: 6px; }
+  code { background: var(--panel); padding: 1px 5px; border-radius: 4px; }
+  .figs { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+  .figs img { width: 100%; background: #fff; border-radius: 6px; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Hand Gesture Chords</h1>
+  <p class="sub">Show 1–5 fingers to your webcam to play a chord. Tilt your hand to swap major/minor. Raise or lower it to change the volume. A fist is silence.</p>
+
+  <div class="stage">
+    <canvas id="view" width="640" height="480"></canvas>
+    <div class="chord" id="chord"></div>
+    <div class="overlay" id="overlay">
+      <div id="overlayText">Uses your webcam and speakers. Nothing leaves your browser.</div>
+      <button id="start">Start</button>
+    </div>
+  </div>
+
+  <div class="controls">
+    <label><input type="checkbox" id="mute"> Mute (recognition only)</label>
+  </div>
+  <div class="status" id="status">Press Start.</div>
+
+  <h2>Gestures</h2>
+  <table>
+    <tr><th>Fingers</th><th>Chord</th><th>Tilted &gt; 25°</th></tr>
+    <tr><td>Fist</td><td>silence</td><td>silence</td></tr>
+    <tr><td>1</td><td>C</td><td>Cm</td></tr>
+    <tr><td>2</td><td>G</td><td>Gm</td></tr>
+    <tr><td>3</td><td>Am</td><td>A</td></tr>
+    <tr><td>4</td><td>F</td><td>Fm</td></tr>
+    <tr><td>5</td><td>Dm</td><td>D</td></tr>
+  </table>
+
+  <h2>The linear algebra in each step</h2>
+  <ol>
+    <li><b>Landmarks</b> (MediaPipe, a neural network treated as a black box): 21 points × (x, y, z), so each hand is a vector in ℝ⁶³.</li>
+    <li><b>Normalization</b>: translate the wrist to the origin, divide by the palm length, then rotate by R(a) about the z-axis so the palm points straight up, where a = atan2(vₓ, v_y).</li>
+    <li><b>Features from dot products</b>: a finger counts as straight if cos θ = u·w / (‖u‖‖w‖) &gt; 0.5 for its two segments. The tilt angle a controls major/minor.</li>
+    <li><b>PCA via SVD</b>: center the data, take X_c = U S Vᵀ, keep the first k rows of Vᵀ (the "eigen-hands"), and project each hand: z = V_k (x − μ). This model keeps <span id="kval">k</span> of 63 dimensions.</li>
+    <li><b>Classification</b>: the gesture whose class centroid is nearest in ℝᵏ wins. A majority vote over the last 7 frames stops flicker.</li>
+    <li><b>Sound</b>: MIDI note m has frequency f = 440 · 2^((m − 69)/12). A chord is three tones (root, third, fifth), each a sine plus a small second harmonic. Volume is a linear map of hand height.</li>
+  </ol>
+
+  <h2>Training figures</h2>
+  <div class="figs">
+    <img src="figures/normalization.png" alt="Raw versus normalized hand landmarks">
+    <img src="figures/scree.png" alt="Variance explained by each principal component">
+    <img src="figures/pca_scatter.png" alt="Hands projected onto the first two principal components">
+    <img src="figures/eigenhands.png" alt="The first three eigen-hands">
+    <img src="figures/confusion.png" alt="Confusion matrix on the test set">
+    <img src="figures/accuracy_vs_k.png" alt="Test accuracy against number of components">
+  </div>
+
+  <p class="sub" style="margin-top:24px">Browser port of the Python project in <code>python/</code>. Inspired by Gesture Synth by Eric Wei (indecisiveeric.com). This is our own implementation.</p>
+</main>
+
+<script type="module">
+import { FilesetResolver, HandLandmarker } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+// ---- constants, same as demo.py / hand.py / synth.py ----
+const TILT_DEG = 25, HOLD_SECONDS = 0.8, MIN_VOLUME = 0.25;
+const WRIST = 0, THUMB_TIP = 4, INDEX_MCP = 5, MIDDLE_MCP = 9;
+const FINGERS = { index: [5, 6, 8], middle: [9, 10, 12], ring: [13, 14, 16], pinky: [17, 18, 20] };
+const FINGER_COS_THRESHOLD = 0.5, THUMB_DIST_THRESHOLD = 0.6;
+const HAND_CONNECTIONS = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
+  [9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+const CHORDS = { one: ["C", 60, "maj"], two: ["G", 55, "maj"], three: ["A", 57, "min"], four: ["F", 53, "maj"], five: ["D", 62, "min"] };
+const MODEL_URL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+
+const $ = (id) => document.getElementById(id);
+const canvas = $("view"), ctx = canvas.getContext("2d");
+
+// ---- linear algebra (hand.py: normalize, finger_states) ----
+function normalize(P, handedness) {
+  let Q = P.map(([x, y, z]) => [handedness === "Left" ? -x : x, -y, z]);   // y up; mirror left hands
+  const w = Q[WRIST];
+  Q = Q.map(([x, y, z]) => [x - w[0], y - w[1], z - w[2]]);                // translate
+  const m = Q[MIDDLE_MCP], len = Math.hypot(m[0], m[1], m[2]);
+  Q = Q.map(([x, y, z]) => [x / len, y / len, z / len]);                   // scale
+  const a = Math.atan2(Q[MIDDLE_MCP][0], Q[MIDDLE_MCP][1]);
+  const c = Math.cos(a), s = Math.sin(a);
+  Q = Q.map(([x, y, z]) => [c * x - s * y, s * x + c * y, z]);             // rotate: q = R p
+  return [Q, a * 180 / Math.PI];
+}
+const sub = (p, q) => [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+const dot = (u, v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+const norm = (u) => Math.sqrt(dot(u, u));
+function fingerCount(Q) {
+  let n = 0;
+  for (const [mcp, pip, tip] of Object.values(FINGERS)) {
+    const u = sub(Q[pip], Q[mcp]), w = sub(Q[tip], Q[pip]);
+    if (dot(u, w) / (norm(u) * norm(w)) > FINGER_COS_THRESHOLD) n++;
+  }
+  if (norm(sub(Q[THUMB_TIP], Q[INDEX_MCP])) > THUMB_DIST_THRESHOLD) n++;
+  return n;
+}
+
+// ---- PCA projection + nearest centroid (demo.py) ----
+let model;
+function classify(Q) {
+  const x = Q.flat();
+  const z = model.V.map((row) => row.reduce((acc, v, i) => acc + (x[i] - model.mu[i]) * v, 0));
+  const dist = model.C.map((c) => Math.sqrt(c.reduce((acc, ci, j) => acc + (ci - z[j]) ** 2, 0)));
+  let best = 0;
+  dist.forEach((d, i) => { if (d < dist[best]) best = i; });
+  return [best, dist[best]];
+}
+
+// ---- synth.py: chord_for + ChordSynth ----
+function chordFor(gesture, swap) {
+  if (!(gesture in CHORDS)) return [null, "-"];
+  let [letter, root, quality] = CHORDS[gesture];
+  if (swap) quality = quality === "maj" ? "min" : "maj";
+  const third = quality === "maj" ? 4 : 3;
+  return [[root, root + third, root + 7], letter + (quality === "min" ? "m" : "")];
+}
+const midiToHz = (m) => 440 * 2 ** ((m - 69) / 12);
+
+class ChordSynth {
+  constructor() {
+    this.ac = new AudioContext();
+    this.master = this.ac.createGain();
+    this.master.gain.value = 0;
+    this.master.connect(this.ac.destination);
+    // sine + 0.3 * second harmonic, as in synth.py; 0.15 overall level
+    const wave = this.ac.createPeriodicWave(new Float32Array([0, 0, 0]), new Float32Array([0, 1, 0.3]), { disableNormalization: true });
+    this.oscs = [261.63, 329.63, 392.0].map((f) => {
+      const o = this.ac.createOscillator();
+      o.setPeriodicWave(wave);
+      o.frequency.value = f;
+      const g = this.ac.createGain();
+      g.gain.value = 0.15;
+      o.connect(g).connect(this.master);
+      o.start();
+      return o;
+    });
+    this.target = 0;
+  }
+  set(notes, volume) {
+    const t = this.ac.currentTime;
+    if (notes) notes.forEach((n, i) => this.oscs[i].frequency.setValueAtTime(midiToHz(n), t));
+    const target = notes ? Math.min(Math.max(volume, 0), 1) : 0;
+    if (Math.abs(target - this.target) < 1e-3) return;
+    // fast attack, slow fade-out (synth.py rates 0.3 / 0.08 per 1024-sample block)
+    this.master.gain.cancelScheduledValues(t);
+    this.master.gain.setTargetAtTime(target, t, target > this.target ? 0.065 : 0.28);
+    this.target = target;
+  }
+}
+
+// ---- drawing ----
+function drawHand(P) {
+  ctx.strokeStyle = "#00ff00"; ctx.lineWidth = 2;
+  for (const [a, b] of HAND_CONNECTIONS) {
+    ctx.beginPath(); ctx.moveTo(P[a][0], P[a][1]); ctx.lineTo(P[b][0], P[b][1]); ctx.stroke();
+  }
+  ctx.fillStyle = "#ff3030";
+  for (const [x, y] of P) { ctx.beginPath(); ctx.arc(x, y, 4, 0, 2 * Math.PI); ctx.fill(); }
+}
+
+// ---- main loop (demo.py) ----
+let landmarker, video, synth, lastTs = 0, lastSeen = 0;
+const history = [];
+
+function frame() {
+  const w = canvas.width, h = canvas.height;
+  ctx.save(); ctx.translate(w, 0); ctx.scale(-1, 1);          // mirror, like cv2.flip(frame, 1)
+  ctx.drawImage(video, 0, 0, w, h);
+  ctx.restore();
+
+  const now = performance.now();
+  const ts = Math.max(Math.round(now), lastTs + 1); lastTs = ts;
+  const result = landmarker.detectForVideo(canvas, ts);
+  const muted = $("mute").checked;
+  let lines, chordName = "";
+
+  if (result.landmarks && result.landmarks.length) {
+    const lm = result.landmarks[0];
+    const hand = (result.handedness || result.handednesses)[0][0].categoryName;
+    const P = lm.map((p) => [p.x * w, p.y * h, p.z * w]);
+    lastSeen = now;
+    drawHand(P);
+    const [Q, tilt] = normalize(P, hand);
+    const [idx, dmin] = classify(Q);
+    history.push(idx); if (history.length > 7) history.shift();
+    const counts = {}; let vote = idx;
+    for (const i of history) { counts[i] = (counts[i] || 0) + 1; }
+    for (const i of history) { if (counts[i] > counts[vote]) vote = i; }
+    const gesture = model.gestures[vote];
+    const swap = Math.abs(tilt) > TILT_DEG;
+    const height = 1 - P[0][1] / h;
+    const volume = Math.min(Math.max(MIN_VOLUME + (1 - MIN_VOLUME) * (height - 0.2) / 0.6, MIN_VOLUME), 1);
+    const [notes, chord] = chordFor(gesture, swap);
+    chordName = chord === "-" ? "" : chord;
+    if (synth) synth.set(muted ? null : notes, volume);
+    lines = [`${hand} hand   gesture (PCA): ${gesture}   rule count: ${fingerCount(Q)}`,
+             `chord: ${chord}   tilt: ${tilt >= 0 ? "+" : ""}${tilt.toFixed(0)} deg${swap ? " (swap)" : ""}`,
+             `volume: ${volume.toFixed(2)}   nearest-centroid distance: ${dmin.toFixed(2)}`];
+  } else if ((now - lastSeen) / 1000 > HOLD_SECONDS) {
+    history.length = 0;
+    if (synth) synth.set(null, 0);
+    lines = ["no hand"];
+  } else {
+    lines = ["(hand lost - holding chord)"];
+    chordName = $("chord").textContent;
+  }
+  $("status").textContent = lines.join("\n");
+  $("chord").textContent = chordName;
+  video.requestVideoFrameCallback ? video.requestVideoFrameCallback(frame) : requestAnimationFrame(frame);
+}
+
+async function start() {
+  const btn = $("start");
+  btn.disabled = true;
+  try {
+    $("overlayText").textContent = "Starting sound…";
+    synth = new ChordSynth();
+    await synth.ac.resume();
+    $("overlayText").textContent = "Loading the hand model…";
+    model = await (await fetch("model.json")).json();
+    $("kval").textContent = model.k;
+    const fileset = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+    landmarker = await HandLandmarker.createFromOptions(fileset, {
+      baseOptions: { modelAssetPath: MODEL_URL }, runningMode: "VIDEO", numHands: 1,
+    });
+    $("overlayText").textContent = "Waiting for camera permission…";
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 }, audio: false });
+    video = document.createElement("video");
+    video.srcObject = stream; video.muted = true; video.playsInline = true;
+    await video.play();
+    canvas.width = video.videoWidth || 640; canvas.height = video.videoHeight || 480;
+    $("overlay").style.display = "none";
+    frame();
+  } catch (err) {
+    console.error(err);
+    const denied = err && (err.name === "NotAllowedError" || err.name === "SecurityError");
+    $("overlayText").textContent = denied
+      ? "Camera access was blocked. Allow the camera for this page in your browser, then press Start again."
+      : "Could not start: " + (err && err.message ? err.message : err);
+    btn.disabled = false;
+  }
+}
+$("start").addEventListener("click", start);
+fetch("model.json").then((r) => r.json()).then((m) => { $("kval").textContent = m.k; }).catch(() => {});
+</script>
+</body>
+</html>
